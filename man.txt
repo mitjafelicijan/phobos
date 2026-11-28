@@ -1,0 +1,1032 @@
+PHOBOS(1)
+
+CONTENTS
+    NAME, SYNOPSIS, OPTIONS, RUNNING SCRIPTS DIRECTLY, SCRIPT ENVIRONMENT,
+    ENV FILE FORMAT, then the modules below.
+
+MODULES
+    proc       run commands and pipelines without a shell
+    fs         files, directories and temp files
+    json       encode, decode and query JSON
+    csv        read and write CSV
+    ini        read and write INI
+    tar        plain tar archives
+    cli        parse script arguments
+    log        timestamped logging
+    sys        processes, users, permissions, service checks
+    http       HTTP and HTTPS requests
+    xml        parse and write XML
+    toml       parse and write TOML
+    datetime   parse, format and describe times
+    yaml       parse and write YAML
+    crypto     hashes, HMAC, key derivation, random data, UUIDs
+    codec      base64, base32, hex and percent-encoding
+    text       string helpers and templates
+    glob       shell-style path matching
+    diff       unified diffs
+    output     tables, colour, progress bars and spinners
+    checksum   verify files and manifests
+    prompt     ask the user on the terminal
+
+NAME
+    phobos - run Lua scripts with process, filesystem, env and JSON support
+
+SYNOPSIS
+    phobos [options] script.lua [-- args...]
+
+OPTIONS
+    -e, --env=FILE    load a .env file into the global `env` table
+    -d, --debug       print debug information (module loads)
+    -h, --help        show the short usage
+    -v, --version     show the version
+    --log-level=LEVEL debug, info, warn or error (default info)
+    --log-file=FILE   also append log messages to FILE
+    -man              print this manual
+
+    Options must come before the script name. Everything after the script
+    name is passed to the script. A "--" right after the script name is
+    removed, so use it to separate script arguments that look like options:
+
+        phobos script.lua -- -a 123 -b -c hdfjhfdf test.txt
+
+    Here arg is { "-a", "123", "-b", "-c", "hdfjhfdf", "test.txt" }.
+
+RUNNING SCRIPTS DIRECTLY
+    A script can start with a shebang line, so it runs without typing
+    phobos:
+
+        #!/usr/bin/env phobos
+        print("hello", arg[1])
+
+    Make it executable and keep phobos on PATH:
+
+        chmod +x script.lua
+        ./script.lua world
+
+    Script arguments are in the global arg table, not in ... (the main
+    chunk receives no arguments).
+
+SCRIPT ENVIRONMENT
+    arg               table of script arguments. arg[0] is the script name.
+    env               values from the --env file. Only set with -e/--env.
+    json              JSON module: json.encode(value), json.decode(text)
+    print_table(t)    prints a table and its nested tables
+    require(name)     loads a Lua module. Modules next to the script are
+                      found first, so require("lib.x") finds lib/x.lua
+                      from any working directory.
+
+ENV FILE FORMAT
+    One KEY=VALUE per line. Lines starting with # and blank lines are
+    ignored. Values may be wrapped in "double" or 'single' quotes, which
+    are removed. An optional "export " prefix is allowed.
+    A missing or unreadable file is an error and phobos exits with 1.
+
+PROCESSES: proc
+    Commands run without a shell. Arguments are passed as a list, so
+    nothing is interpreted by a shell.
+
+    proc.run(argv, opts)
+        Runs one command. argv is a list: program name first, then its
+        arguments.
+
+    proc.pipe(stages, opts)
+        Runs a pipeline. stages is a list of argv lists. The stdout of
+        each stage is fed into the next stage.
+
+    opts (optional table)
+        timeout   seconds, must be greater than 0. The process is killed
+                  when the time runs out.
+        cwd       directory to run the command in
+        env       table of variables. The command gets only these
+                  variables, not the parent environment.
+        stdin     string sent to the command (for pipe, to the first stage)
+        on_line   function(line, kind) called for each output line as it
+                  arrives. kind is "stdout" or "stderr". The trailing \n
+                  and \r are removed. The last line is sent even without \n.
+
+    result table
+        ok          true when the command exited with 0 and did not time
+                    out or fail to start
+        code        exit code. 124 on timeout. 127 when the command could
+                    not start. 128 + N when killed by signal N.
+        stdout      standard output, with one trailing newline removed
+        stderr      standard error, with one trailing newline removed.
+                    For pipe, the stderr of every stage is combined.
+        timed_out   true only when the timeout was reached
+        error       message when the command could not start
+
+    For pipe, ok is true only when every stage succeeded, and code is the
+    code of the first stage that failed.
+
+    proc.parallel(jobs, opts)
+        Runs several commands at the same time. Results are returned in the
+        order the jobs were given. Each job is an argv list, or a table with
+        argv, name, timeout, cwd, env, stdin, retries and on_line.
+        opts (optional table)
+            max         most jobs running at once (default: CPU count)
+            fail_fast   true to stop starting new jobs after the first failure.
+                        Jobs that never started get ok = false, code = 125 and
+                        error = "cancelled"
+            retries     retry each failed job this many times (default 0)
+            on_done     function(index, result), called when each job finishes,
+                        in finishing order. index is the 1-based input position
+        Each result has the same fields as proc.run, plus index and name (when
+        given). A job's on_line receives the output of every attempt.
+
+    Example:
+        local r = proc.run({"ls", "-l", "/tmp"}, { timeout = 5 })
+        if r.ok then print(r.stdout) else print(r.code, r.stderr) end
+
+        local results = proc.parallel({
+            { argv = {"make", "lint"}, name = "lint" },
+            { argv = {"make", "test"}, name = "test", timeout = 300 },
+        }, { max = 2, on_done = function(i, r) print(r.name, r.ok) end })
+
+FILES: fs
+    Most functions return nil and a message on failure. fs.read raises a
+    Lua error instead.
+
+    fs.read(path)                 returns the file contents as a string
+    fs.write(path, text)          replaces the file. The write goes to a
+                                  temp file that is renamed into place, so
+                                  the file is never half-written. Mode 0644.
+    fs.append(path, text)         adds text to the end of the file
+    fs.exists(path)               true if the path exists
+    fs.is_dir(path)               true if the path is a directory
+    fs.is_file(path)              true if the path is a regular file
+    fs.stat(path)                 table with size, mtime, mode, is_dir,
+                                  is_file and is_link
+    fs.mkdir(path)                creates the directory and any missing
+                                  parents (like mkdir -p)
+    fs.list(path)                 array of the names inside a directory
+    fs.walk(path)                 array of { path, type } for everything
+                                  below a directory. path is relative to
+                                  the starting directory. type is one of
+                                  file, dir, link, other. Symlinks are not
+                                  followed.
+    fs.remove(path)               deletes a file or an empty directory
+    fs.remove_all(path)           deletes a directory tree. Be careful.
+    fs.move(from, to)             renames or moves a path
+    fs.copy(from, to)             copies a file and keeps its mode
+    fs.tmpfile()                  creates an empty temp file (mode 0600) in
+                                  $TMPDIR or /tmp and returns its path
+    fs.tmpdir()                   creates a temp directory (mode 0700) and
+                                  returns its path
+    fs.with_tmpdir(fn)            calls fn(dir) with a new temp directory,
+                                  then removes it. The removal happens even
+                                  when fn raises an error, and the error is
+                                  raised again.
+    fs.join(a, b)                 joins two path parts with a slash, unless
+                                  a already ends with one
+    fs.dirname(path)              the parent directory of a path
+    fs.basename(path)             the last part of a path
+    fs.lines(path)                iterator over the lines of a file, for use
+                                  in a for loop. The newline (\n or \r\n) is
+                                  removed. Raises an error if the file cannot
+                                  be opened.
+    fs.chmod(path, mode)          sets the permission bits. mode is an octal
+                                  string such as "0755", or an integer such
+                                  as 493. Lua has no octal literals. Returns
+                                  true, or nil and a message.
+    fs.touch(path)                updates the modification time, or creates
+                                  an empty file if the path does not exist
+    fs.symlink(target, path)      creates a symbolic link at path that points
+                                  to target
+    fs.readlink(path)             returns the target of a symbolic link
+    fs.grep(path, pattern [, opts])
+                                  searches a file, or every file below a
+                                  directory, for a Lua pattern. Binary files
+                                  are skipped. Returns an array of
+                                  { path, line, text } for each matching line,
+                                  sorted by path. opts.plain = true matches
+                                  the text literally.
+    fs.replace(path, old, new [, opts])
+                                  replaces text in a file. Plain text by
+                                  default. opts.pattern = true treats old as
+                                  a Lua pattern, and new can use %1 captures.
+                                  The file is written only when something
+                                  changed, and keeps its mode. Returns the
+                                  number of replacements, or nil and a
+                                  message.
+
+    Example:
+        for _, hit in ipairs(fs.grep("src", "TODO")) do
+            print(hit.path, hit.line, hit.text)
+        end
+        fs.replace("config.ini", "localhost", "db.internal")
+
+JSON: json
+    Encodes and decodes JSON.
+
+    json.encode(value)            returns the JSON text
+    json.decode(text)             returns the Lua value. Raises an error on
+                                  invalid JSON.
+    json.read(path)               reads and decodes a JSON file. Raises an
+                                  error if the file can't be read.
+    json.write(path, value)       encodes a value and writes it atomically.
+                                  Returns true, or nil and a message.
+    json.query(value, expr)       runs a jq-style expression on a Lua value.
+                                  Returns an array of every result, or nil
+                                  and a message if the expression is
+                                  invalid.
+    json.first(value, expr [, default])
+        the first result, or default if there is none. Returns nil and a
+        message if the expression is invalid.
+
+    Query syntax (indices start at 0, as in jq):
+        .                         the input
+        .name  ."dash-key"  .["key"]
+                                  object field
+        .items[0]  .items[-1]     array element. Negative counts from the end.
+        .items[]                  every element of an array, or every value
+                                  of an object
+        .items[1:3]  .items[2:]   slice. The end is not included.
+        ..                        the input and every value nested inside it
+        expr?                     no error if expr would fail on this value
+        a | b                     run b on each result of a
+        a, b                      results of a, then results of b
+        ==  !=  <  >  <=  >=      comparisons. Results are true or false.
+        and  or  not              boolean operators, using jq's truth rules
+        (expr)                    grouping
+        select(cond)              keep the value when cond is true
+        map(expr)                 array of expr applied to each element
+        has("key"), has(0)        true if an object has the key, or an array
+                                  has the index
+        length                    string characters, array or object size,
+                                  or absolute value of a number
+        keys                      sorted keys of an object, or indices of an
+                                  array
+        true  false  1.5  "text"  literals
+        [expr]                    array of every output of expr. [] is empty
+        {key: expr, name}         object. name alone means name: .name
+        a // b                    a, unless it gives nothing, false or null.
+                                  Then b
+        sort  unique  reverse     arrays. sort_by(expr) sorts by a key
+        min  max  add  any  all   arrays. add sums numbers, joins strings
+                                  and concatenates arrays
+        first  last               first or last element of an array
+        index(v)                  position of v in an array
+        contains(s)               substring of a string, or element of an array
+        startswith(s)  endswith(s)
+        split(sep)  join(sep)     split a string, or join an array of strings
+        ltrimstr(s)  rtrimstr(s)  remove a prefix or suffix if present
+        ascii_downcase  ascii_upcase
+        type  tostring  tonumber
+
+    Behaviour
+        A missing key, index, or value gives no result. Lua arrays cannot
+        hold nil, so a null value also gives no result. Use not has("key")
+        to test for a missing or null key.
+        Indexing or iterating a value of the wrong type raises a Lua error,
+        for example .name on an array. Add ? after the step to get no
+        results instead.
+        Not supported: jq functions outside this list, variables, arithmetic,
+        and regular expressions.
+
+    Example:
+        json.write("config.json", { name = "phobos", version = 1 })
+        local config = json.read("config.json")
+        local q = ".services[] | select(.enabled) | .name"
+        for _, n in ipairs(json.query(config, q)) do
+            print(n)
+        end
+
+CSV: csv
+    Reads and writes CSV (RFC 4180 style). Quoted fields may contain
+    separators, newlines and "" for a quote. Empty fields are kept, so
+    columns stay aligned. Blank lines are skipped when reading.
+
+    Options (optional table, used by decode, read, encode, write, lines)
+        sep       separator, default ",". Any non-empty string works.
+        header    decode, read and lines: true (default) uses the first row
+                  as column names and returns keyed tables. false returns
+                  arrays.
+        headers   encode and write: list of column names, sets the column
+                  order. Without it, the keys of the first table row are
+                  used, sorted.
+
+    csv.decode(text, opts)        returns rows parsed from a string
+    csv.encode(rows, opts)        returns CSV text. Rows can be arrays, or
+                                  tables keyed by column name. Each row ends
+                                  with a newline.
+    csv.read(path, opts)          reads and decodes a CSV file. Raises an
+                                  error if the file can't be read.
+    csv.write(path, rows, opts)   encodes rows and writes them atomically.
+                                  Returns true, or nil and a message.
+    csv.lines(path, opts)         iterator for large files. Returns index,
+                                  raw line, record for each data row. Use it
+                                  in a for loop.
+
+    Example:
+        csv.write("out.csv", {{ name = "Ann", age = 30 }},
+                  { headers = { "name", "age" } })
+        for _, row in ipairs(csv.read("out.csv")) do
+            print(row.name, row.age)
+        end
+
+TAR: tar
+    Reads and writes plain .tar archives (no gzip).
+    Entry names are limited to 99 characters, and files must be smaller
+    than 4 GiB.
+
+    tar.list(archive)             array of { name, size, type, mtime, mode }.
+                                  type is file, dir, link, symlink or other.
+    tar.read(archive, name)       contents of one entry as a string. Raises an
+                                  error if the entry is missing.
+    tar.write(archive, files)     writes files. files is an array of
+                                  { name = "a.txt", data = "text" }. mode is
+                                  optional and defaults to 420 (0644).
+                                  Returns true, or nil and a message.
+    tar.pack(dir, archive)        archives a directory tree. Names are
+                                  relative to dir. Symlinks and other special
+                                  files are skipped. Returns true, or nil and
+                                  a message.
+    tar.extract(archive, dest)    unpacks into dest and creates directories as
+                                  needed. Names that are absolute or contain
+                                  ".." are rejected. Links and special files
+                                  are skipped. Returns true, or nil and a
+                                  message.
+
+    Example:
+        tar.pack("project", "project.tar")
+        for _, e in ipairs(tar.list("project.tar")) do print(e.name) end
+        tar.extract("project.tar", "restored")
+
+CLI: cli
+    Parses script arguments into named options. Pass the global arg table
+    and a spec that says which options exist and what kind they are.
+
+    cli.parse(argv, spec)         returns a table of options.
+
+    spec kinds
+        "flag"     on/off option. -b and --verbose set it to true.
+        "value"    option that takes a value: -a 123, -a123, --name Ann,
+                   --name=Ann. Values are strings.
+        "number"   same as "value", but converted to a number. Raises an
+                   error if the value is not a number.
+
+    Single-letter spec names are short options (-a). Longer names are long
+    options (--name). Short flags can be combined: -bv is -b -v.
+    -- ends option parsing inside the script. Everything after it is
+    positional. The first -- right after the script name is removed by
+    phobos itself, so the script never sees it.
+    Positional arguments are stored at opts[1], opts[2], and so on.
+    A repeated value option becomes a list: -i a -i b gives { "a", "b" }.
+    Unknown options and missing values raise an error.
+
+    Example:
+        local opts = cli.parse(arg, {
+            a = "value", b = "flag", count = "number",
+        })
+        -- phobos script.lua -a 123 -b --count 3 test.txt
+        -- opts.a == "123", opts.b == true, opts.count == 3,
+        -- opts[1] == "test.txt"
+
+    From the shell:
+        phobos script.lua -a 123 -b --count 3 test.txt
+            a = "123", b = true, count = 3, positional 1 = "test.txt"
+
+        phobos script.lua -bv --name=Ann -i x -i y -- -notanoption
+            b = true, v = true, name = "Ann", i = { "x", "y" },
+            positional 1 = "-notanoption"
+
+        phobos script.lua -- -a 123 -b test.txt
+            a = "123", b = true, positional 1 = "test.txt"
+            (the -- after the script name is removed by phobos)
+
+LOGGING: log
+    Writes timestamped messages to stderr, and optionally to a file. The
+    default level is info.
+
+    log.debug(fmt, ...)           levels from lowest to highest:
+    log.info(fmt, ...)            debug, info, warn, error
+    log.warn(fmt, ...)            Messages below log.level are skipped.
+    log.error(fmt, ...)           fmt uses string.format when extra arguments
+                                  are given. Without them, the text is
+                                  printed as written.
+
+    log.level = "info"            minimum level to print
+    log.stderr = true             write to stderr (set false to turn it off)
+    log.file(path)                also append to a file. Returns true, or nil
+                                  and a message.
+    log.close_file()              stop writing to the file
+    log.color = nil               colour the level tag on stderr. nil means
+                                  auto: on when stderr is a terminal and
+                                  NO_COLOR is not set. true or false forces
+                                  it. The log file never has colour codes.
+
+    Each line looks like:
+        2026-11-28 16:40:01 [WARN] disk at 91%
+
+    Command-line flags set up logging before the script runs. They go before
+    the script name:
+        --log-level=LEVEL         debug, info, warn or error
+        --log-file=file.log       also append to this file
+        -d                        same as --log-level=debug
+
+    Example:
+        log.info("processing %s", name)
+        if failed then log.error("failed: %s", reason) end
+
+SYSTEM: sys
+    Process, permission, account and service information. User and group
+    lookups use NSS, so they follow the system's account databases.
+
+    Process and signals
+    sys.pid()                     current process id
+    sys.ppid()                    parent process id
+    sys.kill(pid, sig)            sends a signal. sig is a name (TERM by
+                                  default, also HUP, INT, QUIT, KILL, USR1,
+                                  USR2, STOP, CONT, with or without "SIG") or
+                                  a number. Returns true, or nil and a
+                                  message.
+    sys.alive(pid)                true if the process exists
+    sys.at_exit(fn)               registers fn to run when the script ends.
+                                  Callbacks run last registered first, on
+                                  normal exit and after SIGINT or SIGTERM. An
+                                  error in one is printed and the rest still
+                                  run.
+
+    Signals: on SIGINT or SIGTERM, the running Lua code stops with the error
+    "interrupted by SIGINT" (or SIGTERM). It works like any other error:
+    fs.with_tmpdir removes its directory, and sys.at_exit callbacks run. A
+    running proc command, or every proc.parallel job, is stopped too. Its
+    child gets SIGTERM, then SIGKILL after 2 seconds if still alive. The
+    process exits with 130 for SIGINT or 143 for SIGTERM. A second signal
+    stops phobos at once, without cleanup. If pcall catches the error, the
+    script keeps running, and phobos still exits with 130 or 143 when it
+    ends.
+
+    Permissions
+    sys.access(path, mode)        mode is "read", "write" or "exec". Checks the
+                                  real user, as access(2) does.
+    sys.chmod(path, mode)         mode is a number, for example 420 (0644).
+                                  Returns true, or nil and a message.
+    sys.umask([mask])             returns the current umask. Sets it when
+                                  given.
+
+    Time and config
+    sys.sleep(secs)               waits. Fractions are allowed. Ctrl+C stops
+                                  the wait with the interrupt error.
+    sys.load_env(path)            reads a KEY=VALUE file, like --env, and
+                                  returns a table. Returns nil and a message
+                                  if the file cannot be read.
+
+    Users and groups
+    sys.user()                    { name, uid, gid, home, shell } for the
+                                  current user
+    sys.getuser(name_or_uid)      same table for another account. Returns nil
+                                  and a message if it doesn't exist.
+    sys.groups()                  names of the current user's groups
+    sys.uid(), sys.gid()          real user and group ids
+    sys.is_root()                 true if running as root
+
+    System
+    sys.hostname()                host name
+    sys.uname()                   { sysname, release, machine }
+
+    Service checks
+    sys.port_open(host, port, timeout)
+        true if a TCP connection succeeds within timeout seconds (default 1)
+    sys.process_running(name)     true if a process with this name is running
+                                  (matched against /proc comm, 15 characters)
+    sys.pidfile_alive(path)       reads a pid from a file and checks that the
+                                  process is alive
+    sys.isatty(fd)                true if the file descriptor is a terminal.
+                                  fd defaults to 1 (stdout). 2 is stderr.
+    sys.echo(on)                  turns terminal echo of stdin on or off, for
+                                  secret input. Returns true, or nil and a
+                                  message.
+    sys.check_interrupt()         raises the "interrupted by SIGINT" error if
+                                  SIGINT or SIGTERM has arrived. Call it in
+                                  long loops that wait on input. The prompt
+                                  functions call it themselves.
+
+    Example:
+        if not sys.pidfile_alive("/run/app.pid") then
+            print("app is not running")
+        end
+
+HTTP: http
+    HTTP and HTTPS requests. TLS certificates are checked against the system
+    CA bundle.
+
+    http.get(url, opts)           returns the response table (see below)
+    http.head(url, opts)          like get, but only the headers are returned
+    http.post(url, body, opts)    body is a string, or a table sent as JSON
+    http.put(url, body, opts)     same as post
+    http.delete(url, opts)
+    http.request(method, url, opts)
+        any method, for example "PATCH". opts.body sets the body.
+    http.download(url, path, opts)
+        writes the response body to a file. On a failed or non-2xx response the
+        file is removed.
+
+    opts (optional table)
+        headers     table of header names and values, for example
+                    { Accept = "application/json" }. Names and values must be
+                    strings.
+        timeout     seconds for the whole request (default 30)
+        follow      follow redirects (default true, up to 20)
+        auth        { user = "...", pass = "..." } for basic auth
+        user_agent  User-Agent header (default "phobos")
+        insecure    skip TLS certificate checks (default false)
+        retries     retry after a network error, 429 or 5xx response
+                    (default 0). Other statuses are not retried. Retries
+                    also repeat POST and other methods, so use them with care
+        retry_delay seconds before the first retry (default 1). Doubles on
+                    each retry
+
+    response table
+        ok          true for a 2xx status
+        status      HTTP status code, or 0 when the request failed
+        body        response body as a string (not set by download)
+        headers     table of response headers. Names are lowercase. Repeated
+                    headers are joined with ", ".
+        error       message when the request failed (DNS, connection,
+                    timeout, TLS). HTTP errors such as 404 are not set here.
+        elapsed     seconds the last attempt took
+        attempts    number of attempts made (1 without retries)
+
+    Errors such as a bad option type raise a Lua error. Failed requests do
+    not.
+
+    Example:
+        local auth = { Authorization = "Bearer " .. token }
+        local r = http.post("https://api.example.com/items",
+                            { name = "Ann" }, { headers = auth })
+        if r.ok then print(r.body) else print(r.status, r.error) end
+
+XML: xml
+    XML parsing and writing.
+
+    xml.decode(text)              returns the root element table, or nil and a
+                                  message on a parse error
+    xml.read(path)                same, from a file. Raises an error if the
+                                  file cannot be read.
+    xml.encode(elem, opts)        returns XML text
+    xml.write(path, elem, opts)   writes XML atomically, like fs.write.
+                                  Returns true, or nil and a message.
+
+    Element table
+        tag         element name. Namespace prefixes are kept as written,
+                    for example "a:item".
+        attrs       table of attribute names and values. Namespace
+                    declarations appear as "xmlns" and "xmlns:prefix".
+                    Values are strings.
+        text        text content, including CDATA. Text from several places in
+                    the element is joined. Whitespace-only text is dropped.
+        [1], [2]... child elements, in document order
+
+    opts (optional table, for encode and write)
+        indent      spaces per level (default 2). 0 writes one line.
+        declaration write the <?xml ...?> line (default true)
+
+    Encoding escapes & < > in text, and & < > " in attributes. Attributes are
+    written in sorted name order.
+
+    Decoding ignores comments, processing instructions and DTDs. External
+    entities are not loaded. Only the predefined entities and character
+    references are expanded.
+
+    Errors such as a missing tag or a bad attribute type raise a Lua error.
+
+    Example:
+        local doc = xml.decode('<books><book id="1">Lua</book></books>')
+        print(doc.tag, doc[1].attrs.id, doc[1].text)
+        xml.write("out.xml", { tag = "note", { tag = "body", text = "hi" } })
+
+TOML: toml
+    TOML 1.0 parsing and writing.
+
+    toml.decode(text)             returns a table, or nil and a message on a
+                                  parse error
+    toml.read(path)               same, from a file. Raises an error if the
+                                  file cannot be read.
+    toml.encode(t)                returns TOML text. t must be a table.
+    toml.write(path, t)           writes TOML atomically, like fs.write.
+                                  Returns true, or nil and a message.
+
+    Type mapping
+        integer                   Lua integer
+        float                     Lua float (inf, -inf and nan are supported)
+        boolean                   Lua boolean
+        string                    Lua string
+        date, time, datetime      Lua string, as written, for example
+                                  "1979-05-27T07:32:00Z"
+        array                     Lua array (sequence)
+        table                     Lua table with string keys
+        array of tables           Lua array of tables
+
+    Encoding
+        Keys are written sorted. Plain values come first, then arrays of
+        tables as [[section]] headers, then sub-tables as [section] headers.
+        Strings are always written as quoted strings, so dates read back from
+        a file are written as strings. An empty table is written as an empty
+        [section]. Arrays of scalars and mixed arrays are written inline.
+        Keys that are not bare (letters, digits, _ and -) are quoted.
+
+    Errors such as a table with non-string keys, or a function value, raise a
+    Lua error.
+
+    Example:
+        local cfg = toml.decode('[server]\nport = 8080')
+        print(cfg.server.port)
+        toml.write("app.toml", { name = "app", features = { cache = true } })
+
+INI: ini
+    Reads and writes INI files. Sections are [name] headers, and keys go
+    before the first section at the top level. Comments start with ; or #.
+    Values are plain text, to the end of the line, and are returned as
+    strings. A value wrapped in matching " or ' quotes is unwrapped; quotes
+    are not escaped. Keys may use = or :. A repeated key keeps the last
+    value. Section names are used as written, so dots are not nesting.
+
+    ini.decode(text)              returns a table, or nil and a message on a
+                                  parse error
+    ini.read(path)                same, from a file. Raises an error if the
+                                  file cannot be read.
+    ini.encode(t)                 returns INI text. t may have string keys
+                                  with scalar values, and table values for
+                                  sections. Numbers and booleans are written
+                                  as text. Nested tables raise an error.
+    ini.write(path, t)            writes INI text. Returns true, or nil and a
+                                  message.
+
+    Encoding
+        Top-level keys come first, sorted, then sections, sorted, each with
+        its keys. Values with leading or trailing spaces, or starting with a
+        quote, are wrapped in quotes.
+
+    Example:
+        local cfg = ini.decode("name = demo\n[server]\nport = 8080")
+        print(cfg.name, cfg.server.port)
+        ini.write("app.ini", { name = "app", server = { port = 8080 } })
+
+DATETIME: datetime
+    Parse dates and times, format them, and describe how long ago a time
+    was. Times are epoch seconds (integers). UTC is the default.
+
+    datetime.now()                returns the current time as epoch seconds
+    datetime.parse(text [, fmt])  returns epoch seconds, or nil and a
+                                  message. Without fmt, accepts ISO 8601:
+                                  2026-11-28, 2026-11-28T14:30,
+                                  2026-11-28 14:30:00Z and offsets such as
+                                  +02:00. With fmt, the text must match a
+                                  strptime format, for example "%d/%m/%Y".
+    datetime.format(t, fmt [, local])
+        formats epoch seconds with strftime codes. Uses UTC unless local is
+        true. Returns the text, or nil and a message.
+    datetime.timeago(t [, ref])   describes t relative to ref (default now),
+                                  for example "5 minutes ago" or "in 2 hours".
+
+    timeago ranges
+        under 45 seconds          a few seconds
+        under 90 seconds          a minute
+        under 45 minutes          N minutes
+        under 90 minutes          an hour
+        under 22 hours            N hours
+        under 36 hours            a day
+        under 26 days             N days
+        under 45 days             a month
+        under 320 days            N months (30-day months)
+        under 548 days            a year
+        otherwise                 N years (365-day years)
+
+    Example:
+        local t = datetime.parse("2026-11-28T14:30:00+02:00")
+        print(datetime.format(t, "%Y-%m-%d %H:%M"), datetime.timeago(t))
+
+YAML: yaml
+    YAML 1.2 parsing and writing. Merge keys (<<) and anchors (&name, *name)
+    are supported.
+
+    yaml.decode(text [, opts])    returns the document, or nil and a message
+                                  on a parse error. Empty input returns nil.
+    yaml.decode_all(text [, opts])
+        returns an array with every document in the stream
+    yaml.read(path [, opts])      same as decode, from a file. Raises an
+                                  error if the file cannot be read.
+    yaml.encode(value)            returns YAML text
+    yaml.write(path, value)       writes YAML atomically, like fs.write.
+                                  Returns true, or nil and a message.
+
+    opts.yaml11                   true to read yes/no/on/off as booleans
+                                  (Ansible style). The default is YAML 1.2:
+                                  they stay strings.
+
+    Type mapping
+        null                      yaml.null, a sentinel. Lua tables cannot
+                                  hold nil.
+        bool                      Lua boolean
+        int, hex, octal           Lua integer. Values too large for an
+                                  integer become floats.
+        float                     Lua float. .inf, -.inf and .nan are
+                                  supported.
+        string                    Lua string. Quoted scalars are always
+                                  strings.
+        sequence                  Lua array
+        mapping                   Lua table with string keys. Non-string keys
+                                  are stored as their text, so 1: a gives the
+                                  key "1".
+        tags                      Ignored, except !!str which forces a string.
+
+    Aliases copy the anchored value, so the result is always a tree. A
+    duplicate key in one mapping makes decode return nil and a message. A
+    merge key (<<) copies keys that the mapping does not set itself, and a
+    list of mappings is merged in order.
+
+    Encoding
+        Keys are written sorted. Strings that would read back as another
+        type, such as "123", "true", "yes" or "", are double-quoted. Long
+        lines are not wrapped. Functions and other values that YAML cannot
+        store raise a Lua error.
+
+    Example:
+        local cfg = yaml.decode("name: web\nports: [80, 443]")
+        print(cfg.name, cfg.ports[2])
+        yaml.write("out.yaml", { name = "web", enabled = true })
+
+CRYPTO: crypto
+    Hashes, HMAC, key derivation, random data and UUIDs. Digests are
+    lowercase hex unless raw is true.
+    Unknown algorithm names raise an error.
+
+    Digests
+        crypto.md5(data [, raw])      crypto.sha1, sha224, sha256, sha384,
+        crypto.sha512, sha512_256,    sha3_256, sha3_384, sha3_512,
+        crypto.blake2b512,            blake2s256 and ripemd160 work the same way
+        crypto.digest(algo, data [, raw])
+                                      any OpenSSL digest by name, e.g. "SHA256"
+
+    crypto.hmac(algo, key, data [, raw])
+        HMAC for any digest name
+    crypto.pbkdf2(password, salt, iterations, length [, algo [, raw]])
+        PBKDF2, default SHA-256. Use at least 600000 iterations for passwords.
+    crypto.hkdf(algo, key, salt, info, length [, raw])
+        HKDF (RFC 5869) for deriving subkeys
+    crypto.file_hash(path, algo [, raw])
+        hashes a file in chunks. Returns nil and a message if the file cannot
+        be read.
+    crypto.crc32(data)                CRC-32 as an integer. Not for security.
+
+    Random data and IDs
+        crypto.random_bytes(n)        n random bytes, raw
+        crypto.random_hex(n)          n random bytes, as 2n hex characters
+        crypto.random_int(min, max)   uniform integer in min..max inclusive
+        crypto.uuid()                 random UUID (version 4)
+        crypto.uuid7()                time-ordered UUID (version 7)
+
+    Comparison
+        crypto.equal(a, b)            true if the strings match. Compares in
+                                      constant time, for tokens and
+                                      signatures. Lengths are compared first,
+                                      so the length of a secret can be
+                                      learned.
+
+    Security
+        MD5, SHA-1 and CRC-32 are for checksums and compatibility only, not
+        for signatures or password storage.
+
+    Example:
+        local sig = crypto.hmac("sha256", secret, body)
+        if crypto.equal(sig, header_sig) then print("ok") end
+
+CODEC: codec
+    Text encodings for binary data: base64, base32, hex, and percent-encoding.
+    Encoding functions return a string. Decoding functions return a string, or
+    nil and a message when the input is invalid.
+
+    codec.base64_encode(data [, opts])
+        opts.url = true uses - and _ instead of + and /. opts.pad = false drops
+        the = padding.
+    codec.base64_decode(text)     accepts both alphabets, with or without
+                                  padding. Whitespace is ignored.
+    codec.base32_encode(data [, opts])
+        RFC 4648. opts.pad = false drops the padding.
+    codec.base32_decode(text)     case-insensitive. Whitespace and = are
+                                  ignored. Use it for TOTP secrets.
+    codec.hex_encode(data [, upper])
+        lowercase by default
+    codec.hex_decode(text)        accepts either case. Whitespace and : are
+                                  ignored, so fingerprints like aa:bb:cc work.
+    codec.url_encode(text)        percent-encodes everything except A-Z a-z
+                                  0-9 - . _ ~
+    codec.url_decode(text [, opts])
+        opts.plus = true turns + into a space, as in form data.
+
+    Example:
+        local auth = "Basic " .. codec.base64_encode(user .. ":" .. pass)
+        local query = "q=" .. codec.url_encode("a & b")
+
+TEXT: text
+    String helpers in plain Lua. Patterns are never used for the separators
+    and search strings, so . and % are safe. Character counts use UTF-8,
+    except where noted. A bad argument raises a Lua error.
+
+    text.trim(s)                  removes spaces at both ends. trim_start and
+                                  trim_end remove one side.
+    text.split(s, sep [, limit])  splits on a plain separator. Empty fields
+                                  are kept. An empty sep splits into
+                                  characters. limit caps the number of
+                                  pieces; the last piece keeps the rest.
+    text.lines(s)                 array of lines. Handles \n and \r\n. A
+                                  trailing newline does not add an empty line.
+    text.startswith(s, p)         true if s begins with p
+    text.endswith(s, p)           true if s ends with p
+    text.contains(s, sub)         true if sub appears in s
+    text.replace(s, old, new [, n])
+        replaces plain text, at most n times
+    text.pad_left(s, w [, fill])  pads on the left to w characters
+    text.pad_right(s, w [, fill]) pads on the right to w characters
+    text.center(s, w [, fill])    pads both sides. Extra padding goes on the
+                                  right.
+    text.truncate(s, n [, dots])  shortens to n characters, ending with dots
+                                  ("..." by default)
+    text.wrap(s, width)           word wrap with \n. Blank lines are not kept.
+    text.indent(s, prefix)        adds prefix to non-blank lines. A number
+                                  means that many spaces.
+    text.dedent(s)                removes the whitespace shared by all lines
+    text.capitalize(s)            uppercases the first ASCII letter
+    text.slug(s)                  lowercase, with runs of non-letters and
+                                  digits replaced by "-". Non-ASCII
+                                  characters count as separators.
+    text.escape_html(s)           escapes & < > " '
+    text.escape_shell(s)          returns s in single quotes, safe for a shell
+
+    Templates
+        text.template(s, vars [, opts])
+                                  replaces {{name}} with vars.name. Spaces
+                                  inside the braces are allowed, and dotted
+                                  names reach nested tables, e.g. {{db.host}}
+                                  or {{list.2}}. Strings, numbers and booleans
+                                  are inserted. Tables and other types raise
+                                  an error. opts.missing decides what happens
+                                  to an unknown name: "error" (default),
+                                  "keep" (leave the {{name}} text), or "empty"
+                                  (insert nothing). Output is not escaped. Use
+                                  escape_html or escape_shell first when
+                                  needed.
+        text.template_file(path, vars [, opts])
+                                  reads the file with fs.read, then renders
+                                  it. Relative paths are relative to the
+                                  working directory. Errors include the path.
+
+    Example:
+        local cfg = text.template("port={{port}}", { port = 8080 })
+        local rows = text.split("a,b,c", ",")
+
+GLOB: glob
+    Matches file paths with shell-style patterns. Patterns are matched
+    against relative paths, and a match must cover the whole path.
+
+    *          any characters within one name
+    ?          one character
+    [abc]      one character from the set. [a-z] is a range and [!a] negates.
+    **         zero or more directories. "**/*.lua" finds files at any depth.
+    \          escapes the next character
+
+    Hidden names (starting with a dot) are not matched by * ? or [ unless
+    the pattern itself starts with a dot. ** does not descend into hidden
+    directories.
+
+    glob.match(pattern, path)     true if the path matches the pattern
+    glob.find(pattern [, root [, opts]])
+        sorted list of matching paths below root (default "."). opts.type =
+        "file" or "dir" limits the kind of entry. opts.full = true returns
+        paths joined with root. Returns nil and a message if root cannot be
+        read.
+
+    Example:
+        local opts = { full = true }
+        for _, f in ipairs(glob.find("**/*.yaml", "deploy", opts)) do
+            print(f)
+        end
+
+DIFF: diff
+    Line-based differences in unified format, the same as diff -u.
+
+    diff.lines(a, b [, opts])     diff of two strings. Returns "" when they are
+                                  equal. opts.context is the number of lines
+                                  around each change (default 3). opts.from
+                                  and opts.to are the labels in the header.
+    diff.files(a, b [, opts])     reads both files and diffs them. The labels
+                                  default to the paths. Raises an error if a
+                                  file cannot be read.
+
+    Inputs are split on \n. The whole comparison uses a table of size
+    lines(a) x lines(b), so inputs over about 4 million line pairs raise an
+    error.
+
+    Example:
+        io.write(diff.files("old.conf", "new.conf"))
+
+OUTPUT: output
+    Column tables and terminal colour.
+
+    output.table(rows [, opts])   returns text with the rows laid out in
+                                  aligned columns. Each row is an array. Use
+                                  "" for an empty cell, because nil holes in
+                                  a row are not counted. opts.headers adds a
+                                  header row, followed by a rule in plain
+                                  style. opts.align is a list of "left" or
+                                  "right", one per column. opts.style is
+                                  "plain" (default) or "markdown". Markdown
+                                  needs headers, and | in a cell is escaped.
+                                  Widths count UTF-8 characters.
+    output.color(name, s [, enabled])
+        wraps s in an ANSI colour. name is one of output.ansi, e.g. "red",
+        "green", "cyan", "gray". enabled defaults to output.colors_enabled().
+    output.colors_enabled([fd])   true when stdout (or fd) is a terminal and
+                                  NO_COLOR is not set
+    output.ansi                   table of the escape codes, including "reset"
+
+    Progress bars and spinners draw on stdout (or opts.fd) only when that is
+    a terminal. Otherwise nothing is written, but the state still updates, so
+    the same script works in pipes and logs. Each redraw replaces the current
+    line. Colour follows output.colors_enabled().
+
+    output.progress(total [, opts])
+        returns a bar. total is a count. nil gives a bar with no total, which
+        shows only the count. opts: label (text before the bar), width (default
+        40 characters), fd (1 or 2), color.
+        bar:set(n)                sets the count, clamped to 0..total
+        bar:inc(n)                adds n (default 1)
+        bar:clear()               erases the line, so a log message can be
+                                  printed. Redraws on the next set or inc
+        bar:finish()              fills the bar, then ends the line
+    output.spinner([opts])        returns a spinner. opts: label, frames (list
+                                  of strings, default | / - \), fd, color.
+        sp:tick()                 advances one frame and redraws. Call it in
+                                  your loop, since there is no timer
+        sp:stop([msg])            erases the line, then prints msg and a
+                                  newline if given
+        sp:clear()                erases the line without stopping
+
+    Logs go to stderr. A bar or spinner on stdout can be split by a log line
+    in the same terminal, so call clear() first, then redraw with the next
+    set or tick. If the script can end while a bar is showing, call clear or
+    finish in sys.at_exit.
+
+    Example:
+        print(output.table({ { "name", "qty" }, { "apple", 3 } },
+            { headers = { "NAME", "QTY" }, align = { "left", "right" } }))
+        print(output.color("green", "ok"))
+
+        local bar = output.progress(50, { label = "copy" })
+        for i = 1, 50 do
+            bar:inc()
+        end
+        bar:finish()
+
+CHECKSUM: checksum
+    Verifies files against expected hashes. Manifests use the sha256sum
+    format, so the output of checksum.manifest works with sha256sum -c.
+
+    checksum.verify_file(path, algo, expected)
+        true if the file hash matches expected (hex, any case). Returns nil and
+        a message if the file cannot be read. algo defaults to sha256.
+    checksum.manifest(dir [, algo [, pattern]])
+        returns "hash  relative/path" lines for the files below dir, sorted by
+        path. pattern defaults to "**/*".
+    checksum.check(text, dir [, algo])
+        checks a manifest. Returns true, or false and a list of
+        { path, reason } where reason is "mismatch" or "missing". Returns nil
+        and a message for a line it cannot read.
+
+    Example:
+        local manifest = checksum.manifest("release", "sha256")
+        fs.write("release.sha256", manifest)
+        local ok, failures =
+            checksum.check(fs.read("release.sha256"), "release")
+
+PROMPT: prompt
+    Asks the user questions on the terminal. Prompts are written to stderr,
+    so stdout stays clean. Input is read from stdin.
+
+    When stdin is not a terminal (a pipe, cron, CI), nothing is read. Each
+    function returns its default at once, so scripts never block.
+
+    prompt.ask(question [, opts])
+        returns the answer, trimmed. An empty answer returns opts.default, if
+        given. Otherwise it returns "", or asks again when opts.required is
+        true. opts.secret = true turns echo off while typing, and hides the
+        default. Returns nil at end of input (Ctrl+D).
+    prompt.confirm(question [, opts])
+        returns true or false. Accepts y, yes, n and no in any case. Any other
+        answer asks again. opts.default (default false) is used for an empty
+        answer, shown as [y/N] or [Y/n]. Returns the default at end of input.
+    prompt.choice(question, options [, opts])
+        shows a numbered menu and returns the chosen value. options is a list
+        of strings, or of { label = "JSON", value = "json" } tables. The user
+        types the number, or the label or value. Matching ignores case. A
+        number is always read as a position. opts.default is a value from the
+        list, used for an empty answer. Returns nil at end of input.
+
+    Example:
+        local env = prompt.choice("Deploy to",
+            { "staging", "production" }, { default = "staging" })
+        if prompt.confirm("Deploy to " .. env .. "?") then
+            local token = prompt.ask("API token",
+                { secret = true, required = true })
+        end

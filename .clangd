@@ -1,0 +1,7 @@
+CompileFlags:
+  Add:
+    - -std=c99
+    - -I./vendor/lua-5.5.1/src
+    - -I./vendor/microtar/src
+    - -I./vendor/tomlc99/src
+    - -I/usr/include/libxml2

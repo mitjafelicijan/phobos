@@ -1,0 +1,12 @@
+phobos
+hexdump
+
+stdlib/*.h
+man.h
+
+# Lua build artefacts
+*.so
+*.o
+*.a
+lua
+luac
